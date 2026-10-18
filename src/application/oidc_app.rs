@@ -10,17 +10,20 @@ use crate::application::oidc_jwt::OidcJwtKeys;
 use crate::ports::{
     auth_code_repository::AuthCodeRepository,
     client_store::ClientStore,
-    entities::{AuthCode, Jwks, TokenSet, UserInfo},
+    entities::{AuthCode, Jwks, OAuthClient, RefreshToken, TokenSet, UserInfo},
     error::Error,
     oidc_service::OidcService,
+    refresh_token_repository::RefreshTokenRepository,
     user_repository::UserRepository,
 };
 
 const AUTH_CODE_TTL_SECS: u64 = 300;
+const REFRESH_TOKEN_TTL_SECS: u64 = 30 * 24 * 3600;
 
 pub struct OidcApp {
     clients: Arc<dyn ClientStore>,
     auth_codes: Arc<dyn AuthCodeRepository>,
+    refresh_tokens: Arc<dyn RefreshTokenRepository>,
     jwt: Arc<OidcJwtKeys>,
     users: Arc<dyn UserRepository>,
     issuer: String,
@@ -30,6 +33,7 @@ impl OidcApp {
     pub fn new(
         clients: Arc<dyn ClientStore>,
         auth_codes: Arc<dyn AuthCodeRepository>,
+        refresh_tokens: Arc<dyn RefreshTokenRepository>,
         jwt: Arc<OidcJwtKeys>,
         users: Arc<dyn UserRepository>,
         issuer: String,
@@ -37,11 +41,66 @@ impl OidcApp {
         OidcApp {
             clients,
             auth_codes,
+            refresh_tokens,
             jwt,
             users,
             issuer,
         }
     }
+
+    /// Выдать refresh token, если клиенту разрешён grant refresh_token
+    fn issue_refresh_token(
+        &self,
+        client: &OAuthClient,
+        client_id: &str,
+        user_id: &str,
+        scopes: &[String],
+    ) -> Result<Option<String>, Error> {
+        if !client.grant_types.iter().any(|g| g == "refresh_token") {
+            return Ok(None);
+        }
+        let token = format!(
+            "{}{}",
+            uuid::Uuid::new_v4().simple(),
+            uuid::Uuid::new_v4().simple()
+        );
+        let expires_at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+            + REFRESH_TOKEN_TTL_SECS;
+        self.refresh_tokens.create(&RefreshToken {
+            token_hash: hash_token(&token),
+            client_id: client_id.to_string(),
+            user_id: user_id.to_string(),
+            scopes: scopes.to_vec(),
+            expires_at,
+        })?;
+        Ok(Some(token))
+    }
+}
+
+fn hash_token(token: &str) -> String {
+    BASE64_URL.encode(Sha256::digest(token.as_bytes()))
+}
+
+/// Сравнение redirect_uri. Для loopback (http://127.0.0.1, http://localhost, http://[::1])
+/// порт игнорируется (RFC 8252 §7.3): нативные клиенты (MCP и т.п.) слушают на случайном порту.
+fn redirect_uri_matches(registered: &str, requested: &str) -> bool {
+    if registered == requested {
+        return true;
+    }
+    let (Ok(reg), Ok(req)) = (url::Url::parse(registered), url::Url::parse(requested)) else {
+        return false;
+    };
+    let is_loopback = |u: &url::Url| {
+        u.scheme() == "http" && matches!(u.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"))
+    };
+    is_loopback(&reg)
+        && is_loopback(&req)
+        && reg.host_str() == req.host_str()
+        && reg.path() == req.path()
+        && reg.query() == req.query()
 }
 
 impl OidcService for OidcApp {
@@ -61,7 +120,11 @@ impl OidcService for OidcApp {
         if !client.grant_types.iter().any(|g| g == "authorization_code") {
             return Err(Error::UnauthorizedClient);
         }
-        if !client.redirect_uris.iter().any(|u| u == redirect_uri) {
+        if !client
+            .redirect_uris
+            .iter()
+            .any(|u| redirect_uri_matches(u, redirect_uri))
+        {
             return Err(Error::InvalidRequest(
                 "redirect_uri does not match".to_string(),
             ));
@@ -95,7 +158,18 @@ impl OidcService for OidcApp {
         client_id: &str,
         redirect_uri: &str,
         code_verifier: Option<&str>,
+        client_secret: Option<&str>,
     ) -> Result<TokenSet, Error> {
+        let client = self
+            .clients
+            .get_client(client_id)
+            .ok_or(Error::InvalidClient)?;
+        // Конфиденциальный клиент обязан предъявить секрет
+        if let Some(secret) = &client.client_secret {
+            if client_secret != Some(secret.as_str()) {
+                return Err(Error::InvalidClient);
+            }
+        }
         let stored = self.auth_codes.get(code)?;
         if stored.client_id != client_id {
             return Err(Error::InvalidGrant);
@@ -118,10 +192,6 @@ impl OidcService for OidcApp {
         }
         self.auth_codes.delete(code)?;
 
-        let _client = self
-            .clients
-            .get_client(client_id)
-            .ok_or(Error::InvalidClient)?;
         let scope_str = if stored.scopes.is_empty() {
             None
         } else {
@@ -159,12 +229,67 @@ impl OidcService for OidcApp {
         } else {
             None
         };
+        let refresh_token =
+            self.issue_refresh_token(&client, client_id, &stored.user_id, &stored.scopes)?;
         Ok(TokenSet {
             access_token,
             token_type: "Bearer".to_string(),
             expires_in: OidcJwtKeys::expires_in_secs(),
-            refresh_token: None,
+            refresh_token,
             id_token,
+            scope: scope_str,
+        })
+    }
+
+    fn refresh(
+        &self,
+        refresh_token: &str,
+        client_id: &str,
+        client_secret: Option<&str>,
+    ) -> Result<TokenSet, Error> {
+        let client = self
+            .clients
+            .get_client(client_id)
+            .ok_or(Error::InvalidClient)?;
+        if !client.grant_types.iter().any(|g| g == "refresh_token") {
+            return Err(Error::UnauthorizedClient);
+        }
+        // Конфиденциальный клиент обязан предъявить секрет
+        if let Some(secret) = &client.client_secret {
+            if client_secret != Some(secret.as_str()) {
+                return Err(Error::InvalidClient);
+            }
+        }
+        let token_hash = hash_token(refresh_token);
+        // Ротация: старый токен одноразовый
+        let stored = self.refresh_tokens.take(&token_hash)?;
+        if stored.client_id != client_id {
+            return Err(Error::InvalidGrant);
+        }
+        // Удалённый пользователь не должен продлевать доступ
+        self.users
+            .get(&stored.user_id)
+            .map_err(|_| Error::InvalidGrant)?;
+
+        let scope_str = if stored.scopes.is_empty() {
+            None
+        } else {
+            Some(stored.scopes.join(" "))
+        };
+        let access_token = self.jwt.sign_access_token(
+            &self.issuer,
+            &stored.user_id,
+            client_id,
+            scope_str.as_deref(),
+        )?;
+        let refresh_token =
+            self.issue_refresh_token(&client, client_id, &stored.user_id, &stored.scopes)?;
+        Ok(TokenSet {
+            access_token,
+            token_type: "Bearer".to_string(),
+            expires_in: OidcJwtKeys::expires_in_secs(),
+            refresh_token,
+            id_token: None,
             scope: scope_str,
         })
     }

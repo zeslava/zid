@@ -49,6 +49,8 @@ pub fn create_router(state: RouterState) -> axum::Router {
     // OAuth/OIDC маршруты всегда регистрируем; при отключённом OIDC handlers вернут 503
     router = router
         .route("/.well-known/openid-configuration", get(oidc_discovery))
+        // RFC 8414: тот же документ — MCP-клиенты ищут сначала его
+        .route("/.well-known/oauth-authorization-server", get(oidc_discovery))
         .route("/oauth/authorize", get(oidc_authorize))
         .route("/oauth/token", post(oidc_token))
         .route("/oauth/userinfo", get(oidc_userinfo))

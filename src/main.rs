@@ -10,10 +10,12 @@ use crate::{
     adapters::http::{handlers::RouterState, routes},
     adapters::oidc::file_client_store::FileClientStore,
     adapters::persistence::postgres_auth_code::PostgresAuthCodeRepository,
+    adapters::persistence::postgres_refresh_token::PostgresRefreshTokenRepository,
     application::{oidc_app::OidcApp, oidc_jwt::OidcJwtKeys, zid_app::ZidApp},
     ports::{
         auth_code_repository::AuthCodeRepository, client_store::ClientStore,
         credentials_repository::CredentialsRepository, oidc_service::OidcService,
+        refresh_token_repository::RefreshTokenRepository,
         session_repository::SessionRepository, ticket_repository::TicketRepository,
         user_repository::UserRepository, zid_service::ZidService,
     },
@@ -350,9 +352,13 @@ async fn run_server() -> anyhow::Result<()> {
         if let (Some(client_store), Some(auth_code_repository), Some(jwt_keys)) =
             (client_store, auth_code_repository, jwt_keys)
         {
+            let refresh_token_repository =
+                Arc::new(PostgresRefreshTokenRepository::new(get_pg()))
+                    as Arc<dyn RefreshTokenRepository>;
             let oidc_app: Arc<dyn OidcService> = Arc::new(OidcApp::new(
                 client_store,
                 auth_code_repository,
+                refresh_token_repository,
                 jwt_keys,
                 user_repository,
                 oidc_issuer.trim_end_matches('/').to_string(),

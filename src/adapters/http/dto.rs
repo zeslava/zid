@@ -111,6 +111,8 @@ pub struct OidcDiscoveryResponse {
     pub scopes_supported: Vec<String>,
     pub response_types_supported: Vec<String>,
     pub grant_types_supported: Vec<String>,
+    pub code_challenge_methods_supported: Vec<String>,
+    pub token_endpoint_auth_methods_supported: Vec<String>,
 }
 
 /// Успешный ответ token endpoint (RFC 6749)

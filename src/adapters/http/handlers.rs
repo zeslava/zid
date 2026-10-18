@@ -1008,7 +1008,7 @@ pub async fn register_form_submit(
 
 // --- OIDC/OAuth 2.0 handlers ---
 
-/// GET /.well-known/openid-configuration
+/// GET /.well-known/openid-configuration, /.well-known/oauth-authorization-server
 pub async fn oidc_discovery(State(state): State<RouterState>) -> Response {
     let Some(_oidc) = state.oidc.as_ref() else {
         return (
@@ -1036,6 +1036,12 @@ pub async fn oidc_discovery(State(state): State<RouterState>) -> Response {
         grant_types_supported: vec![
             "authorization_code".to_string(),
             "client_credentials".to_string(),
+            "refresh_token".to_string(),
+        ],
+        code_challenge_methods_supported: vec!["S256".to_string(), "plain".to_string()],
+        token_endpoint_auth_methods_supported: vec![
+            "none".to_string(),
+            "client_secret_post".to_string(),
         ],
     };
     (StatusCode::OK, Json(discovery)).into_response()
@@ -1196,6 +1202,74 @@ pub async fn oidc_token(
         };
     }
 
+    if grant_type == "refresh_token" {
+        let refresh_token = form.get("refresh_token").map(|s| s.as_str()).unwrap_or("");
+        if refresh_token.is_empty() {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(TokenErrorResponse {
+                    error: "invalid_request".to_string(),
+                    error_description: Some("missing refresh_token".to_string()),
+                }),
+            )
+                .into_response();
+        }
+        let result = tokio::task::spawn_blocking({
+            let oidc = oidc.clone();
+            let refresh_token = refresh_token.to_string();
+            let client_id = client_id.to_string();
+            let client_secret = form.get("client_secret").cloned();
+            move || oidc.refresh(&refresh_token, &client_id, client_secret.as_deref())
+        })
+        .await;
+        return match result {
+            Ok(Ok(tokens)) => (
+                StatusCode::OK,
+                Json(TokenSuccessResponse {
+                    access_token: tokens.access_token,
+                    token_type: tokens.token_type,
+                    expires_in: tokens.expires_in,
+                    refresh_token: tokens.refresh_token,
+                    id_token: tokens.id_token,
+                    scope: tokens.scope,
+                }),
+            )
+                .into_response(),
+            Ok(Err(Error::InvalidClient)) => (
+                StatusCode::UNAUTHORIZED,
+                Json(TokenErrorResponse {
+                    error: "invalid_client".to_string(),
+                    error_description: None,
+                }),
+            )
+                .into_response(),
+            Ok(Err(Error::UnauthorizedClient)) => (
+                StatusCode::BAD_REQUEST,
+                Json(TokenErrorResponse {
+                    error: "unauthorized_client".to_string(),
+                    error_description: None,
+                }),
+            )
+                .into_response(),
+            Ok(Err(_)) => (
+                StatusCode::BAD_REQUEST,
+                Json(TokenErrorResponse {
+                    error: "invalid_grant".to_string(),
+                    error_description: None,
+                }),
+            )
+                .into_response(),
+            _ => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(TokenErrorResponse {
+                    error: "server_error".to_string(),
+                    error_description: None,
+                }),
+            )
+                .into_response(),
+        };
+    }
+
     if grant_type == "authorization_code" {
         let code = form.get("code").map(|s| s.as_str()).unwrap_or("");
         let redirect_uri = form.get("redirect_uri").map(|s| s.as_str()).unwrap_or("");
@@ -1216,7 +1290,16 @@ pub async fn oidc_token(
             let client_id = client_id.to_string();
             let redirect_uri = redirect_uri.to_string();
             let code_verifier = code_verifier.map(String::from);
-            move || oidc.exchange_code(&code, &client_id, &redirect_uri, code_verifier.as_deref())
+            let client_secret = form.get("client_secret").cloned();
+            move || {
+                oidc.exchange_code(
+                    &code,
+                    &client_id,
+                    &redirect_uri,
+                    code_verifier.as_deref(),
+                    client_secret.as_deref(),
+                )
+            }
         })
         .await;
         return match result {
@@ -1229,6 +1312,14 @@ pub async fn oidc_token(
                     refresh_token: tokens.refresh_token,
                     id_token: tokens.id_token,
                     scope: tokens.scope,
+                }),
+            )
+                .into_response(),
+            Ok(Err(Error::InvalidClient)) => (
+                StatusCode::UNAUTHORIZED,
+                Json(TokenErrorResponse {
+                    error: "invalid_client".to_string(),
+                    error_description: None,
                 }),
             )
                 .into_response(),

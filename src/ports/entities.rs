@@ -58,6 +58,16 @@ pub struct AuthCode {
     pub scopes: Vec<String>,
 }
 
+/// Refresh token (хранится только SHA-256 хэш значения)
+#[derive(Clone)]
+pub struct RefreshToken {
+    pub token_hash: String,
+    pub client_id: String,
+    pub user_id: String,
+    pub scopes: Vec<String>,
+    pub expires_at: u64,
+}
+
 /// Набор токенов (ответ token endpoint)
 #[derive(Clone)]
 pub struct TokenSet {

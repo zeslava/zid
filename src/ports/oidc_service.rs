@@ -24,6 +24,15 @@ pub trait OidcService: Send + Sync {
         client_id: &str,
         redirect_uri: &str,
         code_verifier: Option<&str>,
+        client_secret: Option<&str>,
+    ) -> Result<TokenSet, Error>;
+
+    /// Обмен refresh token на новую пару токенов (с ротацией refresh token)
+    fn refresh(
+        &self,
+        refresh_token: &str,
+        client_id: &str,
+        client_secret: Option<&str>,
     ) -> Result<TokenSet, Error>;
 
     /// Выдать токены по client_credentials (machine-to-machine)
