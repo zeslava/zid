@@ -104,7 +104,7 @@ use axum::debug_handler;
 use axum::{
     Form, Json,
     extract::State,
-    http::{HeaderMap, StatusCode},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
 
@@ -121,7 +121,7 @@ use crate::{
         },
     },
     adapters::telegram::TelegramAuthData,
-    ports::{error::Error, oidc_service::OidcService, zid_service::ZidService},
+    ports::{entities::TokenSet, error::Error, oidc_service::OidcService, zid_service::ZidService},
 };
 
 #[derive(Clone)]
@@ -431,7 +431,8 @@ pub async fn register_form(
     let cookie_secure = crate::adapters::http::sso_cookie::cookie_secure_effective(&headers);
     let csrf_cookie = build_csrf_cookie(&csrf_token, cookie_secure);
 
-    let html = format!(r#"
+    let html = format!(
+        r#"
         <!DOCTYPE html>
         <html>
         <head>
@@ -461,7 +462,9 @@ pub async fn register_form(
                 <input type="hidden" name="csrf_token" value="{}" />
                 <div class="error-message" id="passwordError">Passwords do not match</div>
                 <button type="submit" id="submitBtn">Register</button>
-            </form>"#, csrf_token);
+            </form>"#,
+        csrf_token
+    );
     let html2 = r#"
             <div class="link">
                 <a href="/">Already have an account? Login</a>
@@ -515,7 +518,11 @@ pub async fn login_form_submit(
     if !verify_csrf(&headers, req.csrf_token.as_deref().unwrap_or("")) {
         warn!("CSRF validation failed on login form");
         let href = html_escape(&back_href(req.return_to.as_deref()));
-        return (StatusCode::FORBIDDEN, axum::response::Html(format!("CSRF token invalid. <a href=\"{href}\">Back</a>"))).into_response();
+        return (
+            StatusCode::FORBIDDEN,
+            axum::response::Html(format!("CSRF token invalid. <a href=\"{href}\">Back</a>")),
+        )
+            .into_response();
     }
 
     let return_to = req.return_to.clone();
@@ -668,7 +675,11 @@ pub async fn continue_as_form_submit(
     if !verify_csrf(&headers, req.csrf_token.as_deref().unwrap_or("")) {
         warn!("CSRF validation failed on continue form");
         let href = html_escape(&back_href(req.return_to.as_deref()));
-        return (StatusCode::FORBIDDEN, axum::response::Html(format!("CSRF token invalid. <a href=\"{href}\">Back</a>"))).into_response();
+        return (
+            StatusCode::FORBIDDEN,
+            axum::response::Html(format!("CSRF token invalid. <a href=\"{href}\">Back</a>")),
+        )
+            .into_response();
     }
 
     let session_id = match get_sso_session_id(&headers) {
@@ -902,7 +913,11 @@ pub async fn register_form_submit(
 ) -> impl IntoResponse {
     if !verify_csrf(&headers, req.csrf_token.as_deref().unwrap_or("")) {
         warn!("CSRF validation failed on register form");
-        return (StatusCode::FORBIDDEN, axum::response::Html("CSRF token invalid. <a href=\"/register\">Back</a>")).into_response();
+        return (
+            StatusCode::FORBIDDEN,
+            axum::response::Html("CSRF token invalid. <a href=\"/register\">Back</a>"),
+        )
+            .into_response();
     }
 
     // Нормализуем логин и пароль (убираем пробелы по краям)
@@ -1148,6 +1163,52 @@ pub async fn oidc_token(
     State(state): State<RouterState>,
     axum::extract::Form(form): axum::extract::Form<std::collections::HashMap<String, String>>,
 ) -> Response {
+    let mut response = oidc_token_inner(state, form).await;
+    // RFC 6749 §5.1: ответы token endpoint не должны кешироваться
+    let headers = response.headers_mut();
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert(header::PRAGMA, HeaderValue::from_static("no-cache"));
+    response
+}
+
+/// Единый маппинг результата выдачи токенов в HTTP-ответ (RFC 6749 §5.1, §5.2)
+fn token_response(result: Result<Result<TokenSet, Error>, tokio::task::JoinError>) -> Response {
+    let (status, error) = match result {
+        Ok(Ok(tokens)) => {
+            return (
+                StatusCode::OK,
+                Json(TokenSuccessResponse {
+                    access_token: tokens.access_token,
+                    token_type: tokens.token_type,
+                    expires_in: tokens.expires_in,
+                    refresh_token: tokens.refresh_token,
+                    id_token: tokens.id_token,
+                    scope: tokens.scope,
+                }),
+            )
+                .into_response();
+        }
+        Ok(Err(Error::InvalidClient)) => (StatusCode::UNAUTHORIZED, "invalid_client"),
+        Ok(Err(Error::UnauthorizedClient)) => (StatusCode::BAD_REQUEST, "unauthorized_client"),
+        Ok(Err(Error::Repository(_) | Error::Internal(_))) | Err(_) => {
+            (StatusCode::INTERNAL_SERVER_ERROR, "server_error")
+        }
+        Ok(Err(_)) => (StatusCode::BAD_REQUEST, "invalid_grant"),
+    };
+    (
+        status,
+        Json(TokenErrorResponse {
+            error: error.to_string(),
+            error_description: None,
+        }),
+    )
+        .into_response()
+}
+
+async fn oidc_token_inner(
+    state: RouterState,
+    form: std::collections::HashMap<String, String>,
+) -> Response {
     let Some(oidc) = state.oidc.as_ref() else {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
@@ -1170,36 +1231,7 @@ pub async fn oidc_token(
             move || oidc.issue_client_credentials_tokens(&client_id, &client_secret)
         })
         .await;
-        return match result {
-            Ok(Ok(tokens)) => (
-                StatusCode::OK,
-                Json(TokenSuccessResponse {
-                    access_token: tokens.access_token,
-                    token_type: tokens.token_type,
-                    expires_in: tokens.expires_in,
-                    refresh_token: tokens.refresh_token,
-                    id_token: tokens.id_token,
-                    scope: tokens.scope,
-                }),
-            )
-                .into_response(),
-            Ok(Err(_)) => (
-                StatusCode::UNAUTHORIZED,
-                Json(TokenErrorResponse {
-                    error: "invalid_client".to_string(),
-                    error_description: None,
-                }),
-            )
-                .into_response(),
-            _ => (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(TokenErrorResponse {
-                    error: "server_error".to_string(),
-                    error_description: None,
-                }),
-            )
-                .into_response(),
-        };
+        return token_response(result);
     }
 
     if grant_type == "refresh_token" {
@@ -1222,52 +1254,7 @@ pub async fn oidc_token(
             move || oidc.refresh(&refresh_token, &client_id, client_secret.as_deref())
         })
         .await;
-        return match result {
-            Ok(Ok(tokens)) => (
-                StatusCode::OK,
-                Json(TokenSuccessResponse {
-                    access_token: tokens.access_token,
-                    token_type: tokens.token_type,
-                    expires_in: tokens.expires_in,
-                    refresh_token: tokens.refresh_token,
-                    id_token: tokens.id_token,
-                    scope: tokens.scope,
-                }),
-            )
-                .into_response(),
-            Ok(Err(Error::InvalidClient)) => (
-                StatusCode::UNAUTHORIZED,
-                Json(TokenErrorResponse {
-                    error: "invalid_client".to_string(),
-                    error_description: None,
-                }),
-            )
-                .into_response(),
-            Ok(Err(Error::UnauthorizedClient)) => (
-                StatusCode::BAD_REQUEST,
-                Json(TokenErrorResponse {
-                    error: "unauthorized_client".to_string(),
-                    error_description: None,
-                }),
-            )
-                .into_response(),
-            Ok(Err(_)) => (
-                StatusCode::BAD_REQUEST,
-                Json(TokenErrorResponse {
-                    error: "invalid_grant".to_string(),
-                    error_description: None,
-                }),
-            )
-                .into_response(),
-            _ => (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(TokenErrorResponse {
-                    error: "server_error".to_string(),
-                    error_description: None,
-                }),
-            )
-                .into_response(),
-        };
+        return token_response(result);
     }
 
     if grant_type == "authorization_code" {
@@ -1302,44 +1289,7 @@ pub async fn oidc_token(
             }
         })
         .await;
-        return match result {
-            Ok(Ok(tokens)) => (
-                StatusCode::OK,
-                Json(TokenSuccessResponse {
-                    access_token: tokens.access_token,
-                    token_type: tokens.token_type,
-                    expires_in: tokens.expires_in,
-                    refresh_token: tokens.refresh_token,
-                    id_token: tokens.id_token,
-                    scope: tokens.scope,
-                }),
-            )
-                .into_response(),
-            Ok(Err(Error::InvalidClient)) => (
-                StatusCode::UNAUTHORIZED,
-                Json(TokenErrorResponse {
-                    error: "invalid_client".to_string(),
-                    error_description: None,
-                }),
-            )
-                .into_response(),
-            Ok(Err(_)) => (
-                StatusCode::BAD_REQUEST,
-                Json(TokenErrorResponse {
-                    error: "invalid_grant".to_string(),
-                    error_description: None,
-                }),
-            )
-                .into_response(),
-            _ => (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(TokenErrorResponse {
-                    error: "server_error".to_string(),
-                    error_description: None,
-                }),
-            )
-                .into_response(),
-        };
+        return token_response(result);
     }
 
     (
