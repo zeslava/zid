@@ -1,4 +1,5 @@
 pub mod postgres_auth_code;
+pub mod postgres_client;
 pub mod postgres_credentials;
 pub mod postgres_refresh_token;
 pub mod postgres_session;

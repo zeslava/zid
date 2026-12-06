@@ -40,9 +40,25 @@ pub struct Ticket {
 pub struct OAuthClient {
     #[allow(dead_code)] // ключ при загрузке из конфига, может понадобиться в API
     pub client_id: String,
+    pub client_name: Option<String>,
     pub client_secret: Option<String>,
     pub redirect_uris: Vec<String>,
     pub grant_types: Vec<String>,
+    /// PKCE (S256) обязателен; true для динамически зарегистрированных клиентов
+    pub require_pkce: bool,
+    /// Время регистрации (unix seconds); None для клиентов из конфиг-файла
+    pub client_id_issued_at: Option<u64>,
+}
+
+/// Метаданные клиента из запроса динамической регистрации (RFC 7591 §2)
+#[derive(Clone, Debug, Default, serde::Deserialize)]
+pub struct ClientRegistration {
+    #[serde(default)]
+    pub redirect_uris: Vec<String>,
+    pub client_name: Option<String>,
+    pub grant_types: Option<Vec<String>>,
+    pub response_types: Option<Vec<String>>,
+    pub token_endpoint_auth_method: Option<String>,
 }
 
 /// Одноразовый authorization code (Authorization Code flow)

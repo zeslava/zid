@@ -8,8 +8,11 @@ use tracing::{error, info, warn};
 
 use crate::{
     adapters::http::{handlers::RouterState, routes},
-    adapters::oidc::file_client_store::FileClientStore,
+    adapters::oidc::{
+        composite_client_store::CompositeClientStore, file_client_store::FileClientStore,
+    },
     adapters::persistence::postgres_auth_code::PostgresAuthCodeRepository,
+    adapters::persistence::postgres_client::PostgresClientStore,
     adapters::persistence::postgres_refresh_token::PostgresRefreshTokenRepository,
     application::{oidc_app::OidcApp, oidc_jwt::OidcJwtKeys, zid_app::ZidApp},
     ports::{
@@ -321,17 +324,37 @@ async fn run_server() -> anyhow::Result<()> {
         let public_key_path = std::env::var("OIDC_JWT_PUBLIC_KEY")
             .unwrap_or_else(|_| "oidc_jwt_public.pem".to_string());
 
+        let dynamic_registration = std::env::var("OIDC_DYNAMIC_REGISTRATION")
+            .map(|v| v == "true" || v == "1")
+            .unwrap_or(false);
+
         let clients_path = std::path::Path::new(&clients_file);
-        let client_store = match FileClientStore::from_path(clients_path) {
+        let file_store = match FileClientStore::from_path(clients_path) {
             Ok(store) => {
                 info!(file = %clients_file, "OIDC clients loaded");
-                Some(Arc::new(store) as Arc<dyn ClientStore>)
+                Some(store)
+            }
+            // С динамической регистрацией конфиг-файл не обязателен
+            Err(e) if dynamic_registration => {
+                warn!(file = %clients_file, error = %e, "OIDC clients file not loaded, only dynamic clients available");
+                Some(FileClientStore::empty())
             }
             Err(e) => {
                 warn!(file = %clients_file, error = %e, "OIDC disabled: failed to load clients file");
                 None
             }
         };
+        let client_store = file_store.map(|store| {
+            let store = Arc::new(store) as Arc<dyn ClientStore>;
+            if dynamic_registration {
+                Arc::new(CompositeClientStore::new(
+                    store,
+                    Arc::new(PostgresClientStore::new(get_pg())),
+                )) as Arc<dyn ClientStore>
+            } else {
+                store
+            }
+        });
 
         let auth_code_repository = client_store.as_ref().map(|_| {
             Arc::new(PostgresAuthCodeRepository::new(get_pg())) as Arc<dyn AuthCodeRepository>
@@ -363,9 +386,10 @@ async fn run_server() -> anyhow::Result<()> {
                 user_repository,
                 oidc_issuer.trim_end_matches('/').to_string(),
             ));
-            router_state =
-                router_state.with_oidc(oidc_app, oidc_issuer.trim_end_matches('/').to_string());
-            info!(issuer = %oidc_issuer, "OIDC/OAuth 2.0 enabled");
+            router_state = router_state
+                .with_oidc(oidc_app, oidc_issuer.trim_end_matches('/').to_string())
+                .with_oidc_registration(dynamic_registration);
+            info!(issuer = %oidc_issuer, dynamic_registration, "OIDC/OAuth 2.0 enabled");
         } else {
             warn!(
                 clients_file = %clients_file,

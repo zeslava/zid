@@ -145,10 +145,11 @@ impl OidcJwtKeys {
     pub fn verify_access_token(
         &self,
         token: &str,
+        expected_iss: &str,
     ) -> Result<(UserInfo, Option<String>), crate::ports::error::Error> {
         let mut validation = Validation::new(jsonwebtoken::Algorithm::RS256);
         validation.validate_exp = true;
-        validation.set_issuer::<&str>(&[]);
+        validation.set_issuer(&[expected_iss]);
         let token_data = decode::<AccessTokenClaims>(token, &self.decoding_key, &validation)
             .map_err(|_| crate::ports::error::Error::InvalidGrant)?;
         let info = UserInfo {
@@ -212,4 +213,47 @@ fn build_jwks_from_public_pem(pem: &str, kid: &str) -> Result<Jwks, crate::ports
             e: e_b64,
         }],
     })
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use rsa::pkcs8::{EncodePrivateKey, EncodePublicKey, LineEnding};
+    use std::sync::{Arc, OnceLock};
+
+    /// Общая пара ключей для тестов; файлы и рабочие ключи сервера не используются.
+    pub(crate) fn setup_test_keys() -> Arc<OidcJwtKeys> {
+        static KEYS: OnceLock<Arc<OidcJwtKeys>> = OnceLock::new();
+        KEYS.get_or_init(|| {
+            let private = rsa::RsaPrivateKey::new(&mut rand_core::OsRng, 2048).unwrap();
+            let public_pem = private
+                .to_public_key()
+                .to_public_key_pem(LineEnding::LF)
+                .unwrap();
+            let private_pem = private.to_pkcs8_pem(LineEnding::LF).unwrap();
+            Arc::new(OidcJwtKeys {
+                encoding_key: EncodingKey::from_rsa_pem(private_pem.as_bytes()).unwrap(),
+                decoding_key: DecodingKey::from_rsa_pem(public_pem.as_bytes()).unwrap(),
+                jwks: build_jwks_from_public_pem(&public_pem, KID).unwrap(),
+            })
+        })
+        .clone()
+    }
+
+    #[test]
+    fn access_token_requires_matching_issuer() {
+        let keys = setup_test_keys();
+        let issuer = "https://zid.example.com";
+        let token = keys
+            .sign_access_token(issuer, "user", "client", None)
+            .unwrap();
+        assert_eq!(
+            keys.verify_access_token(&token, issuer).unwrap().0.sub,
+            "user"
+        );
+        assert!(matches!(
+            keys.verify_access_token(&token, "https://other.example.com"),
+            Err(crate::ports::error::Error::InvalidGrant)
+        ));
+    }
 }

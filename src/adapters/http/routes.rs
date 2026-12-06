@@ -53,6 +53,7 @@ pub fn create_router(state: RouterState) -> axum::Router {
         .route("/.well-known/oauth-authorization-server", get(oidc_discovery))
         .route("/oauth/authorize", get(oidc_authorize))
         .route("/oauth/token", post(oidc_token))
+        .route("/oauth/register", post(oidc_register))
         .route("/oauth/userinfo", get(oidc_userinfo))
         .route("/oauth/jwks", get(oidc_jwks));
 

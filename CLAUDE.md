@@ -64,7 +64,7 @@ adapters/persistence/ (PostgresXxx / RedisXxx repositories)
 - **String formatting**: Prefer `format!("User {username}")` over `format!("User {}", username)`
 - **Error handling**: Domain errors in `ports::error::Error`, mapped to HTTP status codes via `HttpError` in handlers
 - **Tests with infra deps**: Mark `#[ignore]`, place in `#[cfg(test)] mod tests` at end of file
-- **OIDC is optional**: Routes return 503 if OIDC is not configured (missing keys/clients). Auth codes are stored in PostgreSQL (table `oauth_auth_codes`)
+- **OIDC is optional**: Routes return 503 if OIDC is not configured (missing keys/clients). Auth codes are stored in PostgreSQL (table `oauth_auth_codes`). Refresh tokens (`grant_type=refresh_token`, only for clients with `refresh_token` in `grant_types`) are rotated on use, 30-day TTL, stored as SHA-256 hashes (`oauth_refresh_tokens`). Loopback redirect URIs match ignoring port (RFC 8252). `/.well-known/oauth-authorization-server` serves the same metadata as `openid-configuration`. Open Dynamic Client Registration (`POST /oauth/register`, RFC 7591) is enabled by `OIDC_DYNAMIC_REGISTRATION=true`: public clients only (`token_endpoint_auth_method=none`, PKCE S256 mandatory), stored in PostgreSQL (`oauth_clients`); `CompositeClientStore` looks up YAML clients first, then DB
 
 ## Key Environment Variables
 
@@ -79,6 +79,7 @@ adapters/persistence/ (PostgresXxx / RedisXxx repositories)
 | `OIDC_ENABLED` | `true` (default), `false` | Enable OIDC/OAuth 2.0 |
 | `OIDC_ISSUER` | URL | Issuer base URL (discovery, JWT) |
 | `OIDC_CLIENTS_FILE` | path | YAML client config file |
+| `OIDC_DYNAMIC_REGISTRATION` | `true`, `false` (default) | Open dynamic client registration (RFC 7591) |
 | `OIDC_JWT_PRIVATE_KEY` | path to PEM | Private key for JWT signing |
 | `OIDC_JWT_PUBLIC_KEY` | path to PEM | Public key (JWKS, verification) |
 

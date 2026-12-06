@@ -111,7 +111,8 @@ use axum::{
 use crate::{
     adapters::http::{
         dto::{
-            ContinueAsRequest, CreateUserRequest, LoginRequest, LoginResponse, LogoutRequest,
+            ClientRegistrationResponse, ContinueAsRequest, CreateUserRequest, LoginRequest,
+            LoginResponse, LogoutRequest,
             LogoutResponse, OidcDiscoveryResponse, TelegramLoginRequest, TokenErrorResponse,
             TokenSuccessResponse, VerifyRequest, VerifyResponse,
         },
@@ -121,7 +122,12 @@ use crate::{
         },
     },
     adapters::telegram::TelegramAuthData,
-    ports::{entities::TokenSet, error::Error, oidc_service::OidcService, zid_service::ZidService},
+    ports::{
+        entities::{ClientRegistration, TokenSet},
+        error::Error,
+        oidc_service::OidcService,
+        zid_service::ZidService,
+    },
 };
 
 #[derive(Clone)]
@@ -131,6 +137,8 @@ pub struct RouterState {
     pub oidc: Option<Arc<dyn OidcService>>,
     /// Базовый URL issuer для OIDC (например https://zid.example.com)
     pub oidc_issuer: Option<String>,
+    /// Открытая динамическая регистрация клиентов (OIDC_DYNAMIC_REGISTRATION)
+    pub oidc_registration: bool,
 }
 
 impl RouterState {
@@ -139,12 +147,18 @@ impl RouterState {
             zid,
             oidc: None,
             oidc_issuer: None,
+            oidc_registration: false,
         }
     }
 
     pub fn with_oidc(mut self, oidc: Arc<dyn OidcService>, issuer: String) -> Self {
         self.oidc = Some(oidc);
         self.oidc_issuer = Some(issuer);
+        self
+    }
+
+    pub fn with_oidc_registration(mut self, enabled: bool) -> Self {
+        self.oidc_registration = enabled;
         self
     }
 }
@@ -1058,8 +1072,76 @@ pub async fn oidc_discovery(State(state): State<RouterState>) -> Response {
             "none".to_string(),
             "client_secret_post".to_string(),
         ],
+        registration_endpoint: state
+            .oidc_registration
+            .then(|| format!("{base}/oauth/register")),
     };
     (StatusCode::OK, Json(discovery)).into_response()
+}
+
+/// POST /oauth/register — открытая динамическая регистрация публичных клиентов (RFC 7591)
+pub async fn oidc_register(State(state): State<RouterState>, body: axum::body::Bytes) -> Response {
+    let Some(oidc) = state.oidc.as_ref() else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "OIDC is not configured on this server",
+        )
+            .into_response();
+    };
+    if !state.oidc_registration {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let registration_error = |error: &str, description: String| {
+        (
+            StatusCode::BAD_REQUEST,
+            [(header::CACHE_CONTROL, "no-store")],
+            Json(TokenErrorResponse {
+                error: error.to_string(),
+                error_description: Some(description),
+            }),
+        )
+            .into_response()
+    };
+    // Разбираем сами, чтобы ошибка JSON была в формате RFC 7591 §3.2.2
+    let registration: ClientRegistration = match serde_json::from_slice(&body) {
+        Ok(r) => r,
+        Err(e) => return registration_error("invalid_client_metadata", e.to_string()),
+    };
+
+    let result = tokio::task::spawn_blocking({
+        let oidc = oidc.clone();
+        move || oidc.register_client(registration)
+    })
+    .await;
+
+    match result {
+        Ok(Ok(client)) => (
+            StatusCode::CREATED,
+            [(header::CACHE_CONTROL, "no-store")],
+            Json(ClientRegistrationResponse {
+                client_id: client.client_id,
+                client_id_issued_at: client.client_id_issued_at.unwrap_or_default(),
+                client_name: client.client_name,
+                redirect_uris: client.redirect_uris,
+                grant_types: client.grant_types,
+                response_types: vec!["code".to_string()],
+                token_endpoint_auth_method: "none".to_string(),
+            }),
+        )
+            .into_response(),
+        Ok(Err(Error::InvalidRedirectUri(msg))) => registration_error("invalid_redirect_uri", msg),
+        Ok(Err(Error::InvalidClientMetadata(msg))) => {
+            registration_error("invalid_client_metadata", msg)
+        }
+        Ok(Err(e)) => {
+            error!(error = ?e, "client registration failed");
+            StatusCode::INTERNAL_SERVER_ERROR.into_response()
+        }
+        Err(e) => {
+            error!(error = %e, "client registration task failed");
+            StatusCode::INTERNAL_SERVER_ERROR.into_response()
+        }
+    }
 }
 
 /// GET /oauth/authorize — редирект на логин при отсутствии сессии, иначе выдача code и редирект на redirect_uri
@@ -1389,7 +1471,9 @@ impl IntoResponse for HttpError {
             Error::InvalidGrant
             | Error::UnauthorizedClient
             | Error::InvalidScope
-            | Error::InvalidRequest(_) => StatusCode::BAD_REQUEST,
+            | Error::InvalidRequest(_)
+            | Error::InvalidRedirectUri(_)
+            | Error::InvalidClientMetadata(_) => StatusCode::BAD_REQUEST,
 
             Error::Repository(_) | Error::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
         };

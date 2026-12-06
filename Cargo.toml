@@ -52,3 +52,4 @@ strip = true
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
+testcontainers = { version = "0.28", features = ["blocking"] }

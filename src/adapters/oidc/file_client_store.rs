@@ -49,6 +49,13 @@ impl FileClientStore {
         Self::from_str(&content)
     }
 
+    /// Пустое хранилище: конфиг-файла нет, клиенты только из динамической регистрации.
+    pub fn empty() -> Self {
+        FileClientStore {
+            clients: HashMap::new(),
+        }
+    }
+
     /// Загрузить из строки в формате YAML (для тестов).
     pub fn from_str(content: &str) -> Result<Self, Error> {
         let file: ClientsFile = serde_yaml::from_str(content)
@@ -70,9 +77,12 @@ impl FileClientStore {
             }
             let client = OAuthClient {
                 client_id: entry.id.clone(),
+                client_name: None,
                 client_secret: entry.secret,
                 redirect_uris: entry.redirect_uris.unwrap_or_default(),
                 grant_types: entry.grant_types,
+                require_pkce: false,
+                client_id_issued_at: None,
             };
             clients.insert(entry.id, client);
         }
@@ -83,5 +93,11 @@ impl FileClientStore {
 impl ClientStore for FileClientStore {
     fn get_client(&self, client_id: &str) -> Option<OAuthClient> {
         self.clients.get(client_id).cloned()
+    }
+
+    fn register_client(&self, _client: &OAuthClient) -> Result<(), Error> {
+        Err(Error::Internal(
+            "file client store is read-only".to_string(),
+        ))
     }
 }

@@ -50,6 +50,12 @@ pub enum Error {
     InvalidScope,
     /// invalid_request — некорректный запрос (redirect_uri и т.д.)
     InvalidRequest(String),
+
+    // Dynamic Client Registration (RFC 7591 §3.2.2)
+    /// invalid_redirect_uri — недопустимый redirect_uri в метаданных клиента
+    InvalidRedirectUri(String),
+    /// invalid_client_metadata — недопустимое значение метаданных клиента
+    InvalidClientMetadata(String),
 }
 
 impl fmt::Display for Error {
@@ -77,6 +83,8 @@ impl fmt::Display for Error {
             Error::UnauthorizedClient => write!(f, "unauthorized_client"),
             Error::InvalidScope => write!(f, "invalid_scope"),
             Error::InvalidRequest(msg) => write!(f, "invalid_request: {msg}"),
+            Error::InvalidRedirectUri(msg) => write!(f, "invalid_redirect_uri: {msg}"),
+            Error::InvalidClientMetadata(msg) => write!(f, "invalid_client_metadata: {msg}"),
         }
     }
 }

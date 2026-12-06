@@ -191,12 +191,18 @@ Full list in `.env.example`.
 | Method | Endpoint | Description |
 |--------|----------|-------------|
 | GET | `/.well-known/openid-configuration` | Discovery |
+| GET | `/.well-known/oauth-authorization-server` | RFC 8414 metadata (same document as openid-configuration) |
 | GET | `/oauth/authorize` | Authorization (code flow) |
-| POST | `/oauth/token` | Exchange code for tokens, client_credentials |
+| POST | `/oauth/token` | `authorization_code`, `refresh_token`, `client_credentials` |
 | GET | `/oauth/userinfo` | UserInfo: Bearer **access_token** (recommended) or **id_token**; token via `Authorization: Bearer` header or `access_token` query param. Claims: sub, name, preferred_username, email (with scope profile/email). |
 | GET | `/oauth/jwks` | JWKS |
 
-Clients are configured in YAML (OIDC_CLIENTS_FILE, extension .yaml or .yml). Supports Authorization Code (+ PKCE) and Client Credentials.
+Clients are configured in YAML (OIDC_CLIENTS_FILE, extension .yaml or .yml). Supports Authorization Code (+ PKCE S256), Refresh Token and Client Credentials.
+
+- **Refresh tokens**: issued only if the client's `grant_types` includes `refresh_token`. TTL 30 days, rotated on every use; only a SHA-256 hash is stored (table `oauth_refresh_tokens`, port `ports/refresh_token_repository.rs`). Confidential clients must send `client_secret` on refresh.
+- **Loopback redirect URIs** (`http://127.0.0.1`, `localhost`, `[::1]`) match regardless of port (RFC 8252 §7.3) — native/MCP clients listen on a random port.
+- Discovery advertises `code_challenge_methods_supported` (required by MCP clients), `token_endpoint_auth_methods_supported` and `refresh_token` in `grant_types_supported`.
+- No Dynamic Client Registration and no `aud` claim in access tokens (RFC 8707 `resource` is ignored) — resource servers should allowlist `client_id`.
 
 ## Migrations
 

@@ -190,8 +190,9 @@ Recommendations:
 | Method | Endpoint | Description |
 |-------:|----------|-------------|
 | GET   | `/.well-known/openid-configuration` | Discovery (server metadata) |
+| GET   | `/.well-known/oauth-authorization-server` | RFC 8414 metadata (same as above, used by MCP clients) |
 | GET   | `/oauth/authorize` | Authorization endpoint (code flow) |
-| POST  | `/oauth/token` | Token endpoint (exchange code for tokens, client_credentials) |
+| POST  | `/oauth/token` | Token endpoint (`authorization_code`, `refresh_token`, `client_credentials`) |
 | GET   | `/oauth/userinfo` | UserInfo (Bearer access_token via `Authorization` header) |
 | GET   | `/oauth/jwks` | JWKS (public keys for JWT verification) |
 
@@ -341,7 +342,9 @@ Details and examples: `docs/TELEGRAM_LOGIN.md`
 
 ## OIDC / OAuth 2.0 (optional)
 
-ZID supports OIDC/OAuth 2.0 (Authorization Code + PKCE, Client Credentials).
+ZID supports OIDC/OAuth 2.0 (Authorization Code + PKCE, Refresh Token, Client Credentials).
+
+Refresh tokens are issued only to clients with `refresh_token` in `grant_types` (30-day TTL, rotated on every use). Loopback redirect URIs (`http://127.0.0.1|localhost|[::1]`) match regardless of port, so native apps and MCP clients can use a random callback port.
 
 OIDC is **enabled by default**. If the clients file or JWT keys are not configured, the server starts without OIDC (endpoints return 503). To disable explicitly: `OIDC_ENABLED=false`.
 
@@ -492,6 +495,20 @@ Default services:
 ---
 
 ## Testing
+
+Модульные и HTTP-тесты:
+
+```bash
+cargo test
+```
+
+Интеграционный тест динамической регистрации запускает отдельный PostgreSQL 16 через
+`testcontainers` и удаляет контейнер после проверки. Требуется работающий Docker;
+миграции применяются автоматически, при отсутствии образа `postgres:16-alpine` он скачивается.
+
+```bash
+cargo test dynamic_registration_persists_and_completes_postgres_oidc_flow -- --ignored
+```
 
 E2E test (register → login → verify):
 ```bash

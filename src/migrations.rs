@@ -18,6 +18,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "007_create_oauth_refresh_tokens",
         include_str!("../migrations/007_create_oauth_refresh_tokens.up.sql"),
     ),
+    (
+        "008_create_oauth_clients",
+        include_str!("../migrations/008_create_oauth_clients.up.sql"),
+    ),
 ];
 
 /// Применяет непримёненные миграции к PostgreSQL.

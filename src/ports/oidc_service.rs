@@ -1,7 +1,7 @@
 // Trait для OIDC/OAuth 2.0 сервиса
 
 use crate::ports::{
-    entities::{AuthCode, Jwks, TokenSet, UserInfo},
+    entities::{AuthCode, ClientRegistration, Jwks, OAuthClient, TokenSet, UserInfo},
     error::Error,
 };
 
@@ -50,4 +50,7 @@ pub trait OidcService: Send + Sync {
 
     /// Публичные ключи для проверки подписи JWT (JWKS)
     fn get_jwks(&self) -> Jwks;
+
+    /// Динамическая регистрация публичного клиента (RFC 7591)
+    fn register_client(&self, registration: ClientRegistration) -> Result<OAuthClient, Error>;
 }
